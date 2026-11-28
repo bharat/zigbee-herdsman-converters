@@ -54,11 +54,14 @@ function raw(text: string, device: MockDevice, def = definition): Promise<KeyVal
     return rawFz.convert(def, msg, vi.fn(), {}, {state: {}, device});
 }
 
-/** Send `body` through c4_query and return the sequence number it went out with. */
-async function query(device: MockDevice, sent: string[], body: string, def = definition): Promise<string> {
+/**
+ * Start sending `body` through c4_query. Returns the sequence number it went
+ * out with and the convertSet promise, which settles when the send does.
+ */
+async function startQuery(device: MockDevice, sent: string[], body: string, def = definition): Promise<{seq: string; done: Promise<unknown>}> {
     const converter = (def.toZigbee ?? []).find((t) => t.key?.includes("c4_query"));
     if (!converter?.convertSet) throw new Error("no c4_query converter");
-    void converter.convertSet(asDevice(device).getEndpoint(1), "c4_query", body, {
+    const done = converter.convertSet(asDevice(device).getEndpoint(1), "c4_query", body, {
         device: asDevice(device),
         publish: vi.fn(),
         state: {},
@@ -67,6 +70,13 @@ async function query(device: MockDevice, sent: string[], body: string, def = def
     await Promise.resolve();
     const seq = /^0g([0-9a-f]{4}) /.exec(sent[sent.length - 1])?.[1];
     if (!seq) throw new Error("query not sent");
+    return {seq, done};
+}
+
+/** Send `body` through c4_query, wait for the send, and return its sequence number. */
+async function query(device: MockDevice, sent: string[], body: string, def = definition): Promise<string> {
+    const {seq, done} = await startQuery(device, sent, body, def);
+    await done;
     return seq;
 }
 
@@ -175,9 +185,12 @@ describe("Control4 ambient light", () => {
         });
 
         it("reads a reply that arrives before the send resolves", async () => {
-            const {device, sent} = makeDevice("0xA004", () => new Promise(() => {}));
-            const seq = await query(device, sent, "c4.dmx.amb 00");
+            let finishSend: () => void = () => {};
+            const {device, sent} = makeDevice("0xA004", () => new Promise<void>((resolve) => (finishSend = resolve)));
+            const {seq, done} = await startQuery(device, sent, "c4.dmx.amb 00");
             expect((await raw(`0r${seq} 000 c4.dmx.amb 42`, device))?.ambient_light).toBe(0x42);
+            finishSend();
+            await done;
         });
 
         it("ignores replies to the other amb parameters, which have the same shape", async () => {
