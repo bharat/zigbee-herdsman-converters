@@ -1004,6 +1004,8 @@ function abandonC4PendingQueries(ieeeAddr: string): void {
     }
 }
 
+// Ambient light reads sent here aren't recorded for the ambient_light key
+// (only c4_query's are); nothing sends "c4.dmx.amb 00" through this path.
 export async function queryC4WithResponse(device: Zh.Device, cmdBody: string, timeoutMs = 3000): Promise<string | null> {
     const seq = nextSeq();
     const key = pendingQueryKey(device.ieeeAddr, seq);
