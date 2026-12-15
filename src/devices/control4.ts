@@ -791,6 +791,10 @@ export const definitions: DefinitionWithExtend[] = [
         ota: true,
     },
     {
+        // Keep this after the C4-Zigbee dimmer/keypad entry. The SR260 also joins as modelID C4-Zigbee
+        // with manufacturer 43981, so both fingerprints match it at the same priority. The models
+        // index lists later definitions first, so the later one wins. Wall devices are routers, so
+        // only the dimmer/keypad fingerprint matches them.
         // No genBasic: zigbee-herdsman's Control4 interview quirk sets the modelID
         fingerprint: [{modelID: "C4-Zigbee", type: "EndDevice"}],
         model: "C4-SR260",
