@@ -19,12 +19,6 @@ import type {KeyValue, Publish, Zh} from "./types";
 
 const NS = "zhc:control4";
 
-// Raw-APS send surface required from zigbee-herdsman (not yet in upstream
-// releases); C4 payloads are bare ASCII with no ZCL framing.
-interface EndpointWithSendRaw {
-    sendRaw(clusterId: number, data: Buffer, options?: {profileId?: number; timeout?: number; sendPolicy?: "immediate"}): Promise<void>;
-}
-
 /** C4 "MIB" profile for text commands (49756) */
 export const C4_MIB_PROFILE = 0xc25c;
 /** Proprietary cluster carrying C4 text frames (NOT genPowerCfg, same ID) */
@@ -930,7 +924,7 @@ export const GENBASIC_ATTRS: readonly string[] = [
     "swBuildId",
 ];
 
-// Everything below performs I/O against the device via Endpoint.sendRaw.
+// Everything below performs I/O against the device via Endpoint.zclCommand.
 
 /**
  * True when a frame body is printable ASCII (0x20-0x7E) only. The check is on
@@ -942,6 +936,41 @@ export function isPrintableC4Text(text: string): boolean {
     return /^[\x20-\x7e]*$/.test(text);
 }
 
+/** The first byte of every C4 text line, "0", read as a ZCL frame control byte */
+const C4_TEXT_FRAME_CONTROL = 0x30;
+
+type C4ZclCommand = Parameters<Zh.Endpoint["zclCommand"]>[1];
+type C4ZclPayload = Parameters<Zh.Endpoint["zclCommand"]>[2];
+
+/**
+ * A C4 text line has no ZCL framing of its own, but its first three bytes
+ * have the shape of a ZCL header, so Endpoint.zclCommand can put the exact
+ * same bytes on the air that a raw APS send did (this is how upstream
+ * Zigbee2MQTT talks to the SR260):
+ *
+ *   byte 0, "0" (0x30)   frame control: frame type 0 (global), not
+ *                        manufacturer specific (so no manufacturer code is
+ *                        inserted), direction 0 (client to server), disable
+ *                        default response (0x10), reserved bits = 1 (0x20)
+ *   byte 1, "s" or "g"   transaction sequence number
+ *   byte 2               command ID (the first hex digit of the C4 sequence)
+ *   bytes 3 and up       payload, written verbatim by the command's write()
+ *
+ * herdsman serializes that header as those three bytes and then, for a
+ * global frame, calls write(), so the APS payload is byte for byte the text.
+ * It goes out on the same cluster (0x0001) and, through the profileId
+ * option, the same profile (0xC25C) as before.
+ */
+export function c4TextZclCommand(commandId: number): C4ZclCommand {
+    return {
+        ID: commandId,
+        name: "c4Text",
+        parse: () => ({}),
+        write: (buffalo: {writeBuffer: (data: Buffer, length: number) => void}, payload: {data: Buffer}) =>
+            buffalo.writeBuffer(payload.data, payload.data.length),
+    } as unknown as C4ZclCommand;
+}
+
 export async function sendC4Raw(device: Zh.Device, text: string): Promise<string> {
     // The only control characters a frame may hold are its own CRLF terminator.
     const body = text.endsWith("\r\n") ? text.slice(0, -2) : text;
@@ -949,13 +978,24 @@ export async function sendC4Raw(device: Zh.Device, text: string): Promise<string
         throw new Error(`C4 command text must be printable ASCII (0x20-0x7E), got ${c4LogText(body)}`);
     }
 
+    const frame = Buffer.from(text, "ascii");
+    // Only a line that opens with "0" and two more bytes maps onto a ZCL header (see c4TextZclCommand).
+    if (frame.length < 3 || frame[0] !== C4_TEXT_FRAME_CONTROL) {
+        throw new Error(`C4 command text must start with "0" and a two-character prefix, got ${c4LogText(body)}`);
+    }
+
     const ep = device.getEndpoint(1);
     if (!ep) throw new Error("Endpoint 1 not found on device");
 
-    await (ep as unknown as EndpointWithSendRaw).sendRaw(C4_CLUSTER, Buffer.from(text, "ascii"), {
+    await ep.zclCommand(C4_CLUSTER, c4TextZclCommand(frame[2]), {data: frame.subarray(3)} as unknown as C4ZclPayload, {
         profileId: C4_MIB_PROFILE,
         timeout: 10000,
         sendPolicy: "immediate",
+        transactionSequenceNumber: frame[1],
+        reservedBits: 1,
+        disableDefaultResponse: true,
+        // The reply is a text line from endpoint 197, matched by the pending-query waiters, not a ZCL response.
+        disableResponse: true,
     });
     return text.trim();
 }

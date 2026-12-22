@@ -43,6 +43,7 @@ import {
 } from "../src/lib/control4";
 import {logger} from "../src/lib/logger";
 import type {KeyValue, Zh} from "../src/lib/types";
+import {type C4ZclCommandOptions, c4WireBytes} from "./control4Wire";
 
 interface MockEndpoint {
     // biome-ignore lint/style/useNamingConvention: mirrors the Zh.Endpoint field name
@@ -833,7 +834,7 @@ describe("Control4 glue", () => {
 
         /**
          * A device whose EP1 answers C4 queries through the real pending-query
-         * machinery: sendRaw parses the outgoing "0g<seq> <body>" frame and
+         * machinery: zclCommand parses the outgoing "0g<seq> <body>" frame and
          * resolves it on a microtask, like a response arriving from EP 197.
          */
         function makeRespondingDevice(ieeeAddr: string, respond: C4Responder): {device: MockDevice; sent: string[]} {
@@ -842,7 +843,8 @@ describe("Control4 glue", () => {
                 ID: 1,
                 read: vi.fn(async () => ({})),
                 command: vi.fn(async () => ({})),
-                sendRaw: vi.fn((_cluster: number, data: Buffer): Promise<void> => {
+                zclCommand: vi.fn((cluster: number, command: unknown, payload: unknown, options: C4ZclCommandOptions): Promise<void> => {
+                    const data = c4WireBytes(cluster, command, payload, options);
                     const text = data.toString("ascii").trim();
                     const match = text.match(/^0g(\w{4}) (.+)$/);
                     if (match) {
@@ -1257,7 +1259,8 @@ describe("Control4 glue", () => {
          * every LED color query with white, through the real pending-query machinery.
          */
         function makeDimDevice(ieeeAddr: string, dimCode: string | null, meta: KeyValue = {}) {
-            const sendRaw = vi.fn((_cluster: number, data: Buffer): Promise<void> => {
+            const zclCommand = vi.fn((cluster: number, command: unknown, payload: unknown, options: C4ZclCommandOptions): Promise<void> => {
+                const data = c4WireBytes(cluster, command, payload, options);
                 const match = data
                     .toString("ascii")
                     .trim()
@@ -1269,7 +1272,7 @@ describe("Control4 glue", () => {
                 }
                 return Promise.resolve();
             });
-            const ep1 = {ID: 1, read: vi.fn(async () => ({})), command: vi.fn(async () => ({})), bind: vi.fn(async () => {}), sendRaw};
+            const ep1 = {ID: 1, read: vi.fn(async () => ({})), command: vi.fn(async () => ({})), bind: vi.fn(async () => {}), zclCommand};
             const device = {
                 ieeeAddr,
                 meta: {...meta},

@@ -5,7 +5,7 @@
  * parsing, device detection) without any zigbee-herdsman dependencies.
  * Ported from the external converter's c4-protocol.test.mjs; the
  * buildRawFrame/buildSendOptions tests were retired with those functions
- * (replaced by the Endpoint.sendRaw I/O path, covered in device tests).
+ * (replaced by the Endpoint.zclCommand I/O path, covered in device tests).
  */
 
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
