@@ -11,6 +11,7 @@ import {prepareDefinition} from "../src/index";
 import * as c4 from "../src/lib/control4";
 import {logger} from "../src/lib/logger";
 import type {KeyValue, Zh} from "../src/lib/types";
+import {type C4ZclCommandOptions, c4WireBytes} from "./control4Wire";
 
 // biome-ignore lint/suspicious/noExplicitAny: mock plumbing for the fz/tz/onEvent signatures
 type AnyFn = (...args: any[]) => any;
@@ -22,14 +23,15 @@ interface MockDevice {
     getEndpoint: ReturnType<typeof vi.fn>;
 }
 
-/** A fake herdsman device; `sendRaw` records every frame put on the air and resolves via `ack`. */
+/** A fake herdsman device; `zclCommand` records every frame put on the air and resolves via `ack`. */
 function makeDevice(ieeeAddr: string, ack: () => Promise<void> = () => Promise.resolve()): {device: MockDevice; sent: string[]} {
     const sent: string[] = [];
     const ep1 = {
         ID: 1,
         read: vi.fn(async () => ({})),
         command: vi.fn(async () => ({})),
-        sendRaw: vi.fn((_cluster: number, data: Buffer): Promise<void> => {
+        zclCommand: vi.fn((cluster: number, command: unknown, payload: unknown, options: C4ZclCommandOptions): Promise<void> => {
+            const data = c4WireBytes(cluster, command, payload, options);
             sent.push(data.toString("latin1"));
             return ack();
         }),
