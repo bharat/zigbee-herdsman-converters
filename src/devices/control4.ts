@@ -3,7 +3,7 @@ import * as fz from "../converters/fromZigbee";
 import * as tz from "../converters/toZigbee";
 import * as exposes from "../lib/exposes";
 import * as m from "../lib/modernExtend";
-import type {DefinitionWithExtend, Fz, KeyValueAny, ModernExtend, Tz, Zh} from "../lib/types";
+import type {DefinitionWithExtend, Expose, Fz, KeyValueAny, ModernExtend, Tz, Zh} from "../lib/types";
 import * as utils from "../lib/utils";
 
 // genLevelCtrl uses a 0-100 scale instead of 0-254 (moveToLevel above 100 is ignored)
@@ -259,6 +259,57 @@ const sr260 = (): ModernExtend => {
     };
 };
 
+// Wall dimmers, switches and keypads join with the same placeholder modelID as the SR260, but as routers. About once a
+// minute they report their model, e.g. "c4:control4_light:C4-APD120", in attribute 7 of cluster 0x0001 on endpoint 2
+// (profile 0xC25D). They don't support attribute reporting; instead every load change, also one made at the wall,
+// comes as a text frame on endpoint 0xC5, e.g. "0t6850 sa c4.dmx.ls 00 00 63 0079", where the third field is the
+// level in percent.
+const wallModels = ["C4-APD120", "C4-FPD120", "C4-KD120", "C4-KC120277", "C4-SW120277"];
+const c4Wall = (): ModernExtend => {
+    const light = m.light({effect: false, powerOnBehavior: false});
+    const fromZigbee = [
+        {
+            cluster: "genPowerCfg",
+            type: ["attributeReport", "readResponse"],
+            convert: (model, msg, publish, options, meta) => {
+                if (msg.endpoint.ID !== 2) return;
+                const name = /^c4:[^:]*:(.+)$/.exec(String((msg.data as KeyValueAny)[7]))?.[1];
+                if (name && wallModels.includes(name) && meta.device.modelID !== name) {
+                    meta.device.modelID = name;
+                    meta.device.save();
+                    meta.deviceExposesChanged();
+                }
+            },
+        } satisfies Fz.Converter<"genPowerCfg", undefined, ["attributeReport", "readResponse"]>,
+        {
+            cluster: "genPowerCfg",
+            type: ["raw"],
+            convert: (model, msg, publish, options, meta) => {
+                if (msg.endpoint.ID !== 0xc5 || !Buffer.isBuffer(msg.data)) return;
+                const [, verb, command, , , level] = msg.data.toString("latin1").trim().split(/\s+/);
+                const percent = Number.parseInt(level, 16);
+                if (verb !== "sa" || command !== "c4.dmx.ls" || !(percent <= 100)) return;
+                if (percent === 0) return {state: "OFF"};
+                if (meta.device.modelID === "C4-SW120277") return {state: "ON"};
+                return {state: "ON", brightness: utils.mapNumberRange(percent, 0, 100, 0, 254)};
+            },
+        } satisfies Fz.Converter<"genPowerCfg", undefined, ["raw"]>,
+    ];
+    return {
+        ...light,
+        fromZigbee: [...light.fromZigbee, ...fromZigbee],
+        exposes: [
+            (device) => {
+                // The configurable keypad has no load and the switch can't dim
+                if (!utils.isDummyDevice(device) && device.modelID === "C4-KC120277") return [];
+                if (!utils.isDummyDevice(device) && device.modelID === "C4-SW120277") return [e.switch()];
+                return light.exposes as Expose[];
+            },
+        ],
+        isModernExtend: true,
+    };
+};
+
 export const definitions: DefinitionWithExtend[] = [
     {
         zigbeeModel: ["C4-VB-FTW-A19"],
@@ -275,6 +326,23 @@ export const definitions: DefinitionWithExtend[] = [
         description: "Vibrant RGB tunable white A19 lamp",
         extend: [m.identify(), vibrantLight({colorTemp: {range: [153, 555]}, color: {modes: ["xy"]}})],
         ota: true,
+    },
+    {
+        // No genBasic: zigbee-herdsman's Control4 interview quirk sets the modelID to C4-Zigbee until the device
+        // reports its model. Routers only, the SR260 joins with the same modelID as an end device.
+        zigbeeModel: wallModels,
+        fingerprint: [{modelID: "C4-Zigbee", type: "Router"}],
+        model: "C4-APD120",
+        vendor: "Control4",
+        description: "Adaptive phase dimmer",
+        whiteLabel: [
+            {model: "C4-FPD120", description: "Forward phase dimmer", fingerprint: [{modelID: "C4-FPD120"}]},
+            {model: "C4-KD120", description: "Keypad dimmer", fingerprint: [{modelID: "C4-KD120"}]},
+            {model: "C4-KC120277", description: "Configurable keypad", fingerprint: [{modelID: "C4-KC120277"}]},
+            {model: "C4-SW120277", description: "Switch", fingerprint: [{modelID: "C4-SW120277"}]},
+        ],
+        extend: [c4Wall()],
+        meta: {disableDefaultResponse: true},
     },
     {
         // No genBasic: zigbee-herdsman's Control4 interview quirk sets the modelID

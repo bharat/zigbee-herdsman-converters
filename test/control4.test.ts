@@ -1,7 +1,7 @@
 import {describe, expect, it, vi} from "vitest";
 import {Zcl} from "zigbee-herdsman";
 import {findByDevice} from "../src/index";
-import type {Fz} from "../src/lib/types";
+import type {Fz, Zh} from "../src/lib/types";
 import {mockDevice} from "./utils";
 
 // Frames captured from an SR260 (firmware 2.2.50) joined to an EM357 coordinator.
@@ -204,5 +204,79 @@ describe("Control4 SR260 screen", () => {
         const lines = sent(zclCommand);
         expect(lines[0]).toMatch(/^0s#### c4\.zr\.tm [0-9a-f]{2} [0-9a-f]{2} [0-9a-f]{2} 01\r\n$/);
         expect(lines[1]).toBe('0s#### c4.ln.ri "Den" "Radio"\r\n');
+    });
+});
+
+describe("Control4 wall devices", () => {
+    const wall = () => {
+        const device = mockDevice({
+            modelID: "C4-Zigbee",
+            manufacturerID: 0xabcd,
+            endpoints: [
+                {ID: 1, inputClusters: ["genBasic", "genIdentify", "genGroups", "genScenes", "genOnOff", "genLevelCtrl"]},
+                {ID: 2},
+                {ID: 0xc5},
+            ],
+        });
+        vi.spyOn(device, "save").mockImplementation(() => {});
+        return device;
+    };
+
+    const receive = async (device: Zh.Device, type: string, endpointId: number, data: unknown) => {
+        const definition = await findByDevice(device);
+        const endpoint = device.getEndpoint(endpointId);
+        const deviceExposesChanged = vi.fn();
+        const results = [];
+        for (const c of definition.fromZigbee.filter((c) => c.cluster === "genPowerCfg" && c.type.includes(type))) {
+            const msg = {data, endpoint, device, type, cluster: "genPowerCfg", linkquality: 255, groupID: 0, meta: {}} as unknown as Fz.Message;
+            results.push(await c.convert(definition, msg, () => {}, {}, {state: {}, device, deviceExposesChanged} as unknown as Fz.Meta));
+        }
+        return {results: results.filter((r) => r !== undefined), deviceExposesChanged};
+    };
+
+    it("matches routers only, so the SR260 keeps its own definition", async () => {
+        expect((await findByDevice(wall())).model).toBe("C4-APD120");
+        const remote = mockDevice({modelID: "C4-Zigbee", manufacturerID: 0xabcd, endpoints: [{ID: 1}, {ID: 2}, {ID: 0xc5}]}, "EndDevice");
+        expect((await findByDevice(remote)).model).toBe("C4-SR260");
+    });
+
+    it("takes its model from the identity report", async () => {
+        const device = wall();
+        const {deviceExposesChanged} = await receive(device, "attributeReport", 2, {4: "02.10.07", 7: "c4:control4_light:C4-KD120"});
+        expect(device.modelID).toBe("C4-KD120");
+        expect(deviceExposesChanged).toHaveBeenCalledTimes(1);
+        const definition = await findByDevice(device);
+        expect([definition.model, definition.description]).toStrictEqual(["C4-KD120", "Keypad dimmer"]);
+        // A repeat changes nothing, nor does an unknown model or another endpoint.
+        expect((await receive(device, "attributeReport", 2, {7: "c4:control4_light:C4-KD120"})).deviceExposesChanged).not.toHaveBeenCalled();
+        await receive(device, "attributeReport", 2, {7: "c4:control4_sr260:C4-SR260"});
+        await receive(device, "attributeReport", 1, {7: "c4:control4_light:C4-APD120"});
+        expect(device.modelID).toBe("C4-KD120");
+    });
+
+    it("exposes a switch for the C4-SW120277 and nothing yet for the keypad", async () => {
+        const exposed = async (modelID: string) => {
+            const device = wall();
+            await receive(device, "readResponse", 2, {7: `c4:control4_light:${modelID}`});
+            const definition = await findByDevice(device);
+            return (typeof definition.exposes === "function" ? definition.exposes(device, {}) : definition.exposes).map((e) => e.type);
+        };
+        expect(await exposed("C4-APD120")).toStrictEqual(["light"]);
+        expect(await exposed("C4-SW120277")).toStrictEqual(["switch"]);
+        expect(await exposed("C4-KC120277")).toStrictEqual([]);
+    });
+
+    it("follows load changes from its text frames", async () => {
+        const device = wall();
+        const decode = async (s: string) => (await receive(device, "raw", 0xc5, text(s))).results;
+        expect(await decode("0t6850 sa c4.dmx.ls 00 00 63 0079 0070 000d 000e 03aa 0000 0000")).toStrictEqual([{state: "ON", brightness: 251}]);
+        expect(await decode("0t6851 sa c4.dmx.ls 00 00 64 0078")).toStrictEqual([{state: "ON", brightness: 254}]);
+        expect(await decode("0t6852 sa c4.dmx.ls 00 00 00 0078")).toStrictEqual([{state: "OFF"}]);
+        // Out of range, other frames and other endpoints: nothing.
+        expect(await decode("0t6853 sa c4.dmx.ls 00 00 ff 0078")).toStrictEqual([]);
+        expect(await decode("0t6854 sa c4.dmx.bp 01")).toStrictEqual([]);
+        expect((await receive(device, "raw", 1, text("0t6855 sa c4.dmx.ls 00 00 64 0078"))).results).toStrictEqual([]);
+        device.modelID = "C4-SW120277";
+        expect(await decode("0t6856 sa c4.dmx.ls 00 00 64 0078")).toStrictEqual([{state: "ON"}]);
     });
 });
